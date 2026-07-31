@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,7 +28,6 @@ from .screenshots import ScreenshotManager
 # ── Action sequences ───────────────────────────────────
 
 # SNES button press durations (seconds)
-# These are tuned for SNES game speed (~60fps)
 TAP = 0.05      # quick tap
 SHORT = 0.1     # short press
 MEDIUM = 0.2    # medium press
@@ -61,8 +61,10 @@ class ZeldaAgent:
     screenshots: ScreenshotManager = field(init=False)
     state: GameState = field(default_factory=GameState)
 
-    # Working directory for screenshots and logs
-    work_dir: Path = field(default_factory=lambda: Path("/tmp/zelda-player"))
+    # Working directory for screenshots and logs (platform-aware temp)
+    work_dir: Path = field(
+        default_factory=lambda: Path(tempfile.gettempdir()) / "zelda-player"
+    )
 
     def __post_init__(self):
         self.screenshots = ScreenshotManager(self.nci)
@@ -71,12 +73,7 @@ class ZeldaAgent:
     # ── Observation ──────────────────────────────────
 
     def observe(self) -> Optional[str]:
-        """
-        Take a screenshot and return its path.
-
-        Returns:
-            Path to the screenshot file, or None on failure.
-        """
+        """Take a screenshot and return its path."""
         shot_path = str(self.work_dir / f"frame_{self.state.steps_taken:06d}.png")
         result = self.screenshots.capture(output_path=shot_path)
         if result:
@@ -88,8 +85,6 @@ class ZeldaAgent:
         """Query RetroArch for current game status."""
         resp = self.nci.get_status()
         if resp and resp.success:
-            # Format: GET_STATUS PLAYING system_id,game_basename,crc32=XXXXXXXX
-            # or: GET_STATUS PAUSED ...
             parts = resp.raw.split(maxsplit=2)
             if len(parts) >= 2:
                 status = parts[1]
@@ -103,8 +98,6 @@ class ZeldaAgent:
         """Read bytes from core memory (SNES address space)."""
         resp = self.nci.read_core_memory(address, num_bytes)
         if resp and resp.success:
-            # Parse hex bytes from response
-            # Format: READ_CORE_MEMORY <address> <byte1> <byte2> ...
             parts = resp.raw.split()
             if len(parts) > 2:
                 hex_bytes = parts[2:]
@@ -117,7 +110,7 @@ class ZeldaAgent:
         """Execute a sequence of game actions."""
         for action in actions:
             self.inputs.hold(action.button, action.duration)
-            time.sleep(0.03)  # small gap between inputs
+            time.sleep(0.03)
         self.state.steps_taken += len(actions)
 
     def move(self, direction: str, duration: float = MEDIUM) -> None:
@@ -147,12 +140,7 @@ class ZeldaAgent:
     def save_state(self, slot: Optional[int] = None) -> None:
         """Save state to a slot (or current slot if None)."""
         if slot is not None:
-            # Navigate to the right slot
-            current = 1
-            # We don't know current slot, so we just use SAVE_STATE
-            # For specific slots, use LOAD_STATE_SLOT (which also works for saves in RA)
-            # Actually, NCI doesn't have SAVE_STATE_SLOT, so we use state slot navigation
-            self.nci.state_slot_minus()  # reset-ish
+            self.nci.state_slot_minus()
             for _ in range(slot - 1):
                 self.nci.state_slot_plus()
         self.nci.save_state()
@@ -167,13 +155,9 @@ class ZeldaAgent:
     # ── The main loop (driven externally) ─────────────
 
     def step(self, actions: list[GameAction]) -> Optional[str]:
-        """
-        Execute one OODA step: act, then observe.
-
-        Returns the screenshot path from the observation phase.
-        """
+        """Execute one OODA step: act, then observe."""
         self.act(actions)
-        time.sleep(0.3)  # let animations settle
+        time.sleep(0.3)
         return self.observe()
 
     def run_loop(

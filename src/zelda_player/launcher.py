@@ -2,57 +2,56 @@
 RetroArch launcher and configuration management.
 
 Launches RetroArch with the Snes9X core and Zelda ROM, and manages
-the NCI configuration in retroarch.cfg.
+the NCI configuration in retroarch.cfg. Platform-agnostic — paths are
+resolved via PlatformConfig (auto-detect or env vars).
 """
 
 from __future__ import annotations
 
 import os
+import platform
 import shutil
 import subprocess
 import time
 from pathlib import Path
 from typing import Optional
 
-# ── Paths ──────────────────────────────────────────────
-STEAM_RA_BASE = os.path.expanduser(
-    "~/Library/Application Support/Steam/steamapps/common/RetroArch"
-)
-RA_BINARY = os.path.join(STEAM_RA_BASE, "RetroArch.app/Contents/MacOS/RetroArch")
-RA_CONFIG = os.path.join(STEAM_RA_BASE, "config/retroarch.cfg")
-RA_CORES = os.path.join(STEAM_RA_BASE, "cores")
-SNES9X_CORE = os.path.join(RA_CORES, "snes9x_libretro.dylib")
-
-# ROM path (found in the SNES playlist)
-ZELDA_ROM = os.path.expanduser(
-    "~/Games/SNES/Legend of Zelda, The - A Link to the Past (U) [!].zip"
-    "#Legend of Zelda, The - A Link to the Past (U) [!].smc"
-)
+from .config import PlatformConfig, detect_platform
 
 
 class RetroArchLauncher:
     """Manages RetroArch launching and configuration."""
 
-    def __init__(
-        self,
-        binary: str = RA_BINARY,
-        config: str = RA_CONFIG,
-        core: str = SNES9X_CORE,
-        rom: str = ZELDA_ROM,
-    ):
-        self.binary = binary
-        self.config = config
-        self.core = core
-        self.rom = rom
+    def __init__(self, config: Optional[PlatformConfig] = None):
+        self.cfg = config or PlatformConfig.autodetect()
         self._process: Optional[subprocess.Popen] = None
 
+    @property
+    def binary(self) -> Optional[str]:
+        return self.cfg.ra_binary
+
+    @property
+    def config(self) -> Optional[str]:
+        return self.cfg.ra_config
+
+    @property
+    def core(self) -> Optional[str]:
+        return self.cfg.snes9x_core
+
+    @property
+    def rom(self) -> Optional[str]:
+        return self.cfg.rom
+
     @staticmethod
-    def patch_config(key: str, value: str, config_path: str = RA_CONFIG) -> bool:
+    def patch_config(key: str, value: str, config_path: str) -> bool:
         """
         Set a key=value pair in retroarch.cfg.
 
         Returns True if the file was modified.
         """
+        if not config_path or not os.path.isfile(config_path):
+            raise FileNotFoundError(f"Config file not found: {config_path}")
+
         with open(config_path, "r") as f:
             lines = f.readlines()
 
@@ -60,7 +59,7 @@ class RetroArchLauncher:
         new_lines = []
         for line in lines:
             stripped = line.strip()
-            if stripped.startswith(f'{key} ='):
+            if stripped.startswith(f"{key} ="):
                 new_lines.append(f'{key} = "{value}"\n')
                 found = True
             else:
@@ -75,12 +74,29 @@ class RetroArchLauncher:
 
     def enable_nci(self, port: int = 55355) -> None:
         """Enable the Network Control Interface in retroarch.cfg."""
-        self.patch_config("network_cmd_enable", "true")
-        self.patch_config("network_cmd_port", str(port))
+        if not self.config:
+            raise ValueError("RetroArch config path not configured")
+        self.patch_config("network_cmd_enable", "true", self.config)
+        self.patch_config("network_cmd_port", str(port), self.config)
 
     def disable_nci(self) -> None:
         """Disable the NCI."""
-        self.patch_config("network_cmd_enable", "false")
+        if not self.config:
+            raise ValueError("RetroArch config path not configured")
+        self.patch_config("network_cmd_enable", "false", self.config)
+
+    def enable_screenshot_dir(self) -> None:
+        """Set a writable screenshot directory in retroarch.cfg."""
+        if not self.config:
+            raise ValueError("RetroArch config path not configured")
+        if not self.cfg.screenshot_dir:
+            # Default to a dir next to the config
+            shot_dir = os.path.join(os.path.dirname(self.config), "screenshots")
+        else:
+            shot_dir = self.cfg.screenshot_dir
+        os.makedirs(shot_dir, exist_ok=True)
+        self.patch_config("screenshot_directory", shot_dir, self.config)
+        self.cfg.screenshot_dir = shot_dir
 
     def launch(
         self,
@@ -93,15 +109,24 @@ class RetroArchLauncher:
 
         Args:
             load_rom: If True, pass -L core and the ROM path.
-            fullscreen: If True, start in fullscreen (--fullscreen).
+            fullscreen: If True, start in fullscreen.
             extra_args: Additional CLI args.
 
         Returns:
             The subprocess.Popen handle.
         """
-        cmd = [self.binary, f"--config={self.config}"]
+        if not self.binary:
+            raise ValueError("RetroArch binary not configured")
+
+        cmd = [self.binary]
+        if self.config:
+            cmd.append(f"--config={self.config}")
 
         if load_rom:
+            if not self.core:
+                raise ValueError("Snes9X core not configured")
+            if not self.rom:
+                raise ValueError("ROM not configured")
             cmd.extend(["-L", self.core, self.rom])
 
         if fullscreen:
@@ -123,7 +148,7 @@ class RetroArchLauncher:
             return self._process.poll() is None
         # Check if any RetroArch process exists
         result = subprocess.run(
-            ["pgrep", "-f", "RetroArch.app"],
+            ["pgrep", "-f", "retroarch"],
             capture_output=True,
         )
         return result.returncode == 0
@@ -138,12 +163,6 @@ class RetroArchLauncher:
                 self._process.kill()
             self._process = None
 
-    @staticmethod
-    def verify_paths() -> dict[str, bool]:
+    def verify_paths(self) -> dict[str, bool]:
         """Verify that all required paths exist."""
-        return {
-            "binary": os.path.isfile(RA_BINARY),
-            "config": os.path.isfile(RA_CONFIG),
-            "snes9x_core": os.path.isfile(SNES9X_CORE),
-            "zelda_rom": os.path.isfile(ZELDA_ROM.split("#")[0]),
-        }
+        return self.cfg.verify()

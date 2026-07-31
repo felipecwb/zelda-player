@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import glob
 import os
-import re
 import time
 from pathlib import Path
 from typing import Optional
@@ -17,18 +16,20 @@ from typing import Optional
 from .nci import RetroArchNCI
 
 
-# RetroArch base directory (Steam install)
-STEAM_RA_BASE = os.path.expanduser(
-    "~/Library/Application Support/Steam/steamapps/common/RetroArch"
-)
-
-
 class ScreenshotManager:
     """Captures and retrieves screenshots from RetroArch via NCI."""
 
-    def __init__(self, nci: RetroArchNCI, screenshot_dir: Optional[str] = None):
+    def __init__(
+        self,
+        nci: RetroArchNCI,
+        screenshot_dir: Optional[str] = None,
+    ):
         self.nci = nci
         self._screenshot_dir = screenshot_dir
+
+    def set_screenshot_dir(self, path: str) -> None:
+        """Explicitly set the screenshot directory."""
+        self._screenshot_dir = path
 
     @property
     def screenshot_dir(self) -> str:
@@ -36,20 +37,22 @@ class ScreenshotManager:
         if self._screenshot_dir:
             return self._screenshot_dir
 
-        # The RetroArch Steam install stores screenshots in the base dir
-        # under screenshots/ subdirectory (which we configured)
-        candidates = [
-            os.path.join(STEAM_RA_BASE, "screenshots"),
-            STEAM_RA_BASE,
-        ]
+        # Try to get it from RetroArch config param
+        cache_dir = self.nci.get_config_param("cache_directory")
+        if cache_dir:
+            self._screenshot_dir = cache_dir
+            return cache_dir
 
-        for c in candidates:
+        # Auto-detect from platform candidates
+        from .config import _screenshot_dir_candidates
+
+        for c in _screenshot_dir_candidates():
             if os.path.isdir(c):
                 self._screenshot_dir = c
                 return c
 
-        # Fallback: create the screenshots dir
-        shot_dir = os.path.join(STEAM_RA_BASE, "screenshots")
+        # Fallback: /tmp
+        shot_dir = "/tmp/zelda-player-screenshots"
         os.makedirs(shot_dir, exist_ok=True)
         self._screenshot_dir = shot_dir
         return shot_dir

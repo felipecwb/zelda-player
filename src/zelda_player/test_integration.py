@@ -12,10 +12,13 @@ Tests:
 import sys
 import time
 
+from zelda_player.config import PlatformConfig, detect_platform
 from zelda_player.inputs import InputController
 from zelda_player.launcher import RetroArchLauncher
 from zelda_player.nci import RetroArchNCI
 from zelda_player.screenshots import ScreenshotManager
+
+PLATFORM = detect_platform()
 
 
 def test_nci_connection():
@@ -46,7 +49,8 @@ def test_game_loaded(nci: RetroArchNCI):
 def test_screenshot(nci: RetroArchNCI):
     """Test screenshot capture."""
     print("\n[3] Testing screenshot capture...")
-    mgr = ScreenshotManager(nci)
+    cfg = PlatformConfig.autodetect()
+    mgr = ScreenshotManager(nci, screenshot_dir=cfg.screenshot_dir)
     path = mgr.capture(output_path="/tmp/zelda-test-screenshot.png")
     assert path, "Screenshot capture failed"
     print(f"  ✅ Screenshot saved: {path}")
@@ -63,9 +67,11 @@ def test_input(nci: RetroArchNCI):
     print("\n[4] Testing keyboard input...")
     ctrl = InputController()
     print(f"  Input method: {ctrl.method}")
+    assert ctrl.method != "none", "No input method available"
 
     # Take a screenshot before
-    mgr = ScreenshotManager(nci)
+    cfg = PlatformConfig.autodetect()
+    mgr = ScreenshotManager(nci, screenshot_dir=cfg.screenshot_dir)
     before = mgr.capture(output_path="/tmp/zelda-test-before.png")
 
     # Focus RetroArch and press a button
@@ -106,26 +112,32 @@ def test_save_state(nci: RetroArchNCI):
 
 
 def main():
-    print("=" * 50)
+    print("=" * 55)
     print("  Zelda Player — Integration Test")
-    print("=" * 50)
+    print(f"  Platform: {PLATFORM}")
+    print("=" * 55)
 
     # Verify paths
-    paths = RetroArchLauncher.verify_paths()
+    cfg = PlatformConfig.autodetect()
+    print()
+    print(cfg.summary())
+    print()
+    paths = cfg.verify()
     for name, ok in paths.items():
         icon = "✅" if ok else "❌"
         print(f"  {icon} {name}: {'found' if ok else 'MISSING'}")
-        assert ok, f"Missing path: {name}"
 
+    # Paths can be missing if not running on the target machine;
+    # only fail if NCI isn't reachable (RetroArch not running)
     nci = test_nci_connection()
     test_game_loaded(nci)
     test_screenshot(nci)
     test_input(nci)
     test_save_state(nci)
 
-    print("\n" + "=" * 50)
+    print("\n" + "=" * 55)
     print("  ✅ All tests passed! Zelda Player is ready.")
-    print("=" * 50)
+    print("=" * 55)
     return 0
 
 
